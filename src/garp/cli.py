@@ -7,7 +7,7 @@ import argparse
 import importlib
 from pathlib import Path
 
-from garp import __version__
+from garp import GarpError, __version__
 from garp.common.log import setup_logging
 
 TOOLS_DIR = Path(__file__).parent / "tools"
@@ -72,7 +72,17 @@ def load(name: str):
     return module
 
 
-def main(argv: list[str] | None = None) -> int:
+class _RaisingParser(argparse.ArgumentParser):
+    """Argument errors raise GarpError instead of exiting (embedded mode)."""
+
+    def error(self, message):
+        raise GarpError(f"{self.prog}: error: {message}", 2)
+
+
+def main(argv: list[str] | None = None, *, embedded: bool = False) -> int:
+    """CLI entry point. embedded=True is for garp.run(): logging is left to the
+    caller, and errors raise (GarpError, or the tool's own exception) instead of exiting.
+    """
     argv = sys.argv[1:] if argv is None else argv
     tools = discover()
     metas = {name: read_meta(path) for name, path in tools.items()}
@@ -90,17 +100,21 @@ def main(argv: list[str] | None = None) -> int:
     if name not in tools:
         hint = difflib.get_close_matches(name, [*tools, *alias_of], n=1)
         msg = f"unknown tool '{argv[0]}'" + (f" — did you mean '{hint[0]}'?" if hint else "")
+        if embedded:
+            raise GarpError(msg, 2)
         print(msg, file=sys.stderr)
         return 2
 
     try:
         module = load(name)
     except Exception:
+        if embedded:
+            raise
         setup_logging()
         logging.getLogger(name).exception("tool failed to load")
         return 1
     doc = (module.__doc__ or "").strip()
-    parser = argparse.ArgumentParser(
+    parser = (_RaisingParser if embedded else argparse.ArgumentParser)(
         prog=f"garp {name}",
         description=doc,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -112,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     module.add_arguments(parser)
 
     args = parser.parse_args(argv[1:])
+    if embedded:
+        return int(module.run(args) or 0)
     setup_logging(args.verbose, args.quiet)
     try:
         return int(module.run(args) or 0)

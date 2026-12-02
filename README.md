@@ -15,12 +15,22 @@ Without installing: `python -m garp ...` (from `src/`, or with `PYTHONPATH=src`)
 
 ## Usage
 
+### In Command Line (Recommended)
+
 ```bash
 garp # list tools
 garp <tool> -h # tool help
 garp <tool> input.txt # file -> stdout
 garp <tool> input.txt -o out.txt # file -> file
 garp <tool> data/ --glob '*.edges' -o clean/ # directory -> directory (same file names)
+```
+
+### In Python Code
+
+```python
+import garp
+garp.run("<tool>", "input.txt", "-o", "out.txt") # same arguments as the CLI
+# errors raise garp.GarpError (.code = exit code); logging is left to the caller
 ```
 
 - Directory input is not recursive; `--glob` filters top-level files (default `*`).
