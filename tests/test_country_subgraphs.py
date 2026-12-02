@@ -129,3 +129,37 @@ def test_countries_takes_a_list(world, tmp_path):
     out = tmp_path / "out"
     assert cli.main(["country-subgraphs", str(world), "-o", str(out), "--countries", "DE", "US", "--cross-border"]) == 0
     assert sorted(p.name for p in out.iterdir()) == ["DE_world.graphml", "US_world.graphml"]
+
+
+def test_group_makes_one_graph(world, tmp_path):
+    out = tmp_path / "out"
+    assert cli.main(["country-subgraphs", str(world), "-o", str(out), "--countries", "FR+DE"]) == 0
+    assert [p.name for p in out.iterdir()] == ["FR+DE_world.graphml"]
+    nodes, edges = read(out / "FR+DE_world.graphml")
+    # FR-DE edge e1 is inside the group; e2 to US is not.
+    assert [d["key_original_id"] for d in nodes.values()] == ["n0", "n1", "n2", "n4"]
+    assert [e[0] for e in edges] == ["e0", "e1"]
+
+
+def test_group_cross_border_adds_only_outside_nodes(world, tmp_path):
+    out = tmp_path / "out"
+    cli.main(["country-subgraphs", str(world), "-o", str(out), "--countries", "FR+DE", "--cross-border"])
+    nodes, edges = read(out / "FR+DE_world.graphml")
+    assert [d["key_original_id"] for d in nodes.values()] == ["n0", "n1", "n2", "n3", "n4"]
+    assert [e[0] for e in edges] == ["e0", "e1", "e2"]
+
+
+def test_group_and_single_country_together(world, tmp_path):
+    out = tmp_path / "out"
+    cli.main(["country-subgraphs", str(world), "-o", str(out), "--countries", "FR+DE", "DE", "US+fr"])
+    assert sorted(p.name for p in out.iterdir()) == [
+        "DE_world.graphml", "FR+DE_world.graphml", "US+fr_world.graphml",
+    ]
+    nodes, edges = read(out / "US+fr_world.graphml")
+    assert [d["key_original_id"] for d in nodes.values()] == ["n3", "n5"]
+    assert [e[0] for e in edges] == ["e3"]
+
+
+def test_empty_group_member_rejected(world, tmp_path):
+    with pytest.raises(SystemExit, match="empty country"):
+        cli.main(["country-subgraphs", str(world), "-o", str(tmp_path / "out"), "--countries", "+"])

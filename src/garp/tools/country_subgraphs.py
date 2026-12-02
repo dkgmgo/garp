@@ -1,22 +1,20 @@
 """Split a world AS-level BGP graph (GraphML) into one subgraph per country.
 
 A country's subgraph keeps all its ASes, even isolated, and the edges with both endpoints in that country.
-With --cross-border it also keeps the edges going outside, and the foreign ASes they reach.
+With --cross-border it also keeps the edges going outside, and the foreign ASes they reach. Join countries 
+with "+" to get one graph for the group: --countries FR+DE keeps
 
-Output goes to a directory, one file per (input, country). The name is the
-input name with "processed" replaced by the country code, or prefixed with
-"<CC>_" when it has no "processed":
-  processed_graphdumps1199167200.1199170800.graphml
-    -> FR_graphdumps1199167200.1199170800.graphml
+Output goes to a directory, one file per (input, country). The name is the input name with "processed" 
+replaced by the country code, or prefixed with "<CC>_" when it has no "processed":
+processed_graphdumps1199167200.1199170800.graphml -> FR_graphdumps1199167200.1199170800.graphml
 
-Node ids are rewritten as n0..n(k-1); the old id is kept in a new
-"originalId" node attribute (disable with --no-renumber).
+Node ids are n0..n(k-1); the old id is kept in "originalId" node attribute (disable with --no-renumber).
 
 example:
   garp country-subgraphs world.graphml -o countries/
   garp country-subgraphs Archive3/ --glob 'processed_*.graphml' -o All_Countries/
   garp country-subgraphs world.graphml.gz -o countries/ --countries FR DE US
-  garp country-subgraphs world.graphml -o countries/ --cross-border
+  garp country-subgraphs world.graphml -o countries/ --countries FR+DE IT --cross-border
 """
 from __future__ import annotations
 
@@ -45,7 +43,8 @@ def add_arguments(parser):
         "--attr-name", default="Country", help="node attribute holding the country (default: %(default)s)"
     )
     parser.add_argument(
-        "--countries", nargs="+", metavar="CC", help="only extract these countries, e.g. --countries FR DE (default: all)"
+        "--countries", nargs="+", metavar="CC", help="only extract these countries, e.g. --countries FR DE; " 
+        "join with + for one graph per group, e.g. --countries FR+DE IT (default: all)"
     )
     parser.add_argument(
         "--case-insensitive", action="store_true", help="treat 'fr' and 'FR' as the same country"
@@ -61,6 +60,20 @@ def country_filename(name, country):
     if "processed" in name:
         return name.replace("processed", country, 1)
     return f"{country}_{name}"
+
+
+def parse_groups(specs, norm):
+    """--countries values -> {member country: [group labels]}. "FR+DE" is one group of 2."""
+    groups_of = defaultdict(list)
+    for spec in specs:
+        members = list(dict.fromkeys(norm(c.strip()) for c in spec.split("+") if c.strip()))
+        if not members:
+            raise SystemExit(f"--countries: empty country in '{spec}'")
+        label = "+".join(members)
+        for c in members:
+            if label not in groups_of[c]:
+                groups_of[c].append(label)
+    return groups_of
 
 
 def find_key_id(root, attr_name):
@@ -121,7 +134,17 @@ def run(args):
     ET.register_namespace("", GRAPHML_NS)
     ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
     norm = str.upper if args.case_insensitive else str
-    wanted = {norm(c) for c in args.countries} if args.countries else None
+    if args.countries:
+        wanted = parse_groups(args.countries, norm)
+        labels = {g for gs in wanted.values() for g in gs}
+
+        def groups(country):
+            return wanted.get(country, ()) if country else ()
+    else:
+        labels = None
+
+        def groups(country):  # every country is its own group
+            return (country,) if country else ()
 
     for src, dst in iter_jobs(args, many=True):  # dst: base path, one file per country next to it
         log.info("%s: parsing", src)
@@ -138,32 +161,31 @@ def run(args):
         position = {n.get("id"): i for i, n in enumerate(nodes)}
         country_of = {n.get("id"): norm(node_value(n, key_id)) for n in nodes}
 
-        # An edge belongs to the country of each endpoint (1 or 2 countries);
-        # one between 2 countries is dropped unless --cross-border.
+        # An edge belongs to the group of each endpoint (1 or 2 groups). It is inside
+        # a group when both ends are in it; otherwise it is kept only with --cross-border.
         edges_of = defaultdict(list)
         nodes_of = defaultdict(set)
         for edge in graph.iter(qn("edge")):
-            countries = {country_of.get(edge.get("source")), country_of.get(edge.get("target"))}
-            if len(countries) > 1 and not args.cross_border:
-                continue
-            for c in countries:
-                if c and (wanted is None or c in wanted):
-                    edges_of[c].append(edge)
-                    nodes_of[c].update((edge.get("source"), edge.get("target")))
-        for n, c in country_of.items():  # the country's own nodes, even isolated
-            if c and (wanted is None or c in wanted):
-                nodes_of[c].add(n)
+            s, t = edge.get("source"), edge.get("target")
+            gs, gt = groups(country_of.get(s)), groups(country_of.get(t))
+            for g in dict.fromkeys((*gs, *gt)):
+                if args.cross_border or (g in gs and g in gt):
+                    edges_of[g].append(edge)
+                    nodes_of[g].update((s, t))
+        for n, c in country_of.items():  # the group's own nodes, even isolated
+            for g in groups(c):
+                nodes_of[g].add(n)
 
-        if wanted:
-            for c in sorted(wanted - nodes_of.keys()):
-                log.warning("%s: no nodes kept for country '%s', nothing written", src, c)
-        log.info("%s: %d nodes, %d countries to write", src, len(nodes), len(nodes_of))
+        if labels:
+            for g in sorted(labels - nodes_of.keys()):
+                log.warning("%s: no nodes kept for country '%s', nothing written", src, g)
+        log.info("%s: %d nodes, %d graphs to write", src, len(nodes), len(nodes_of))
 
         for country in sorted(nodes_of):
             edges = edges_of[country]
             kept = nodes_of[country]
             sub_nodes = [nodes[i] for i in sorted(position[n] for n in kept)]
-            n_local = sum(1 for n in kept if country_of[n] == country)
+            n_local = sum(1 for n in kept if country in groups(country_of[n]))
 
             out_path = dst.parent / country_filename(dst.name, country)
             tree = build_subgraph(root, graph, sub_nodes, edges, renumber=not args.no_renumber)
